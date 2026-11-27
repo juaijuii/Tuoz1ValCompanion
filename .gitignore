@@ -1,0 +1,13 @@
+# 打包产物
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+
+# 运行时生成（含用户令牌，切勿提交）
+config.json
+companion.log
+
+# 签名私钥永远不进仓库
+*.pem

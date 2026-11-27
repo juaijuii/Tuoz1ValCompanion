@@ -1,0 +1,85 @@
+name: Release
+
+# 推一个 v* 的 tag 就会：在 GitHub 的 Windows 机器上用 PyInstaller 打包 exe、签名，
+# 然后自动创建 Release，说明取 CHANGELOG.md 最上面那一段，附件为 Tuoz1ValCompanion.exe 和它的签名清单。
+# 正在运行的插件检测到新 Release 会自动更新。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag（如 v0.2.0，必须已存在）"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 PyInstaller
+        run: python -m pip install --upgrade pip -r requirements-build.txt
+
+      - name: 检查版本号、机器人地址、更新说明
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER=$(grep -oP '^VERSION = "\K[^"]+' tuoz1_val_companion.py)
+          if [ "v$VER" != "$TAG" ]; then
+            echo "tuoz1_val_companion.py 里 VERSION=$VER，和 tag $TAG 不一致，先改版本号再打 tag"
+            exit 1
+          fi
+          if grep -q '^DEFAULT_SERVER = ""' tuoz1_val_companion.py; then
+            echo "DEFAULT_SERVER 还是空的：玩家下载下来连不上机器人。先填机器人的公开地址再发版"
+            exit 1
+          fi
+          if ! grep -q "^## $TAG" CHANGELOG.md; then
+            echo "CHANGELOG.md 里没有 $TAG 这一段"
+            exit 1
+          fi
+          # 更新说明 = CHANGELOG 里最上面那一段（从第一个「## 」到下一个「## 」之前）
+          awk '/^## /{n++} n==1' CHANGELOG.md > RELEASE_NOTES.md
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: 打包 exe
+        run: python -m PyInstaller --onefile --console --clean --name Tuoz1ValCompanion tuoz1_val_companion.py
+
+      - name: 自检 exe 能启动
+        run: dist\Tuoz1ValCompanion.exe --help
+
+      # 给 exe 签名（见 tools/sign_release.py）：插件自动更新时靠这个签名确认新版本没被换过。
+      # 私钥是仓库的 Actions 密钥 RELEASE_SIGNING_KEY；没有密钥、或者和插件里的公钥对不上，这一步失败，不发版。
+      # 放在打包之后装 cryptography：它不该被打进 exe
+      - name: 给 exe 签名
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          PYTHONIOENCODING: utf-8      # 打包机的控制台不是 UTF-8，脚本里打印中文会直接报错
+        run: |
+          python -m pip install cryptography
+          python tools/sign_release.py
+
+      - name: 验签和更新相关的测试
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tests/test_update.py --manifest dist/Tuoz1ValCompanion.exe.sig.json
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: ${{ env.TAG }}
+          body_path: RELEASE_NOTES.md
+          files: |
+            dist/Tuoz1ValCompanion.exe
+            dist/Tuoz1ValCompanion.exe.sig.json
+          prerelease: ${{ contains(env.TAG, '-') }}
