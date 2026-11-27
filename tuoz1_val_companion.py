@@ -992,7 +992,17 @@ def check(bot: Bot, riot: Riot) -> None:
                                    else "是别人绑的" if data.get("current_bound_elsewhere") else "还没绑定"))
 
 
+def tolerant_console() -> None:
+    """窗口印不出中文的时候（英文系统上输出被接走、老式终端）换成问号，不能因为一句话印不出来就整个退出"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+
 def main() -> int:
+    tolerant_console()
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--server", help="机器人地址（一般不用填，已内置）")
     parser.add_argument("--token", help="令牌（一般不用填，第一次运行时会问）")

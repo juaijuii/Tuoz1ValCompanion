@@ -179,6 +179,16 @@ def test_bot_connection_prefers_ipv4():
     assert plugin.DEFAULT_SERVER.startswith("http"), "机器人地址还是空的"
 
 
+def test_starts_on_a_console_that_cannot_print_chinese():
+    """英文系统上输出被接走时（发版打包机就是这样）控制台编码是 cp1252，印中文不能让程序直接退出"""
+    import subprocess
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tuoz1_val_companion.py")
+    env = dict(os.environ, PYTHONIOENCODING="cp1252")
+    done = subprocess.run([sys.executable, script, "--help"], env=env, capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr.decode("ascii", "replace")[-400:]
+    assert b"--check" in done.stdout
+
+
 def check_manifest_file(path: str) -> None:
     with open(path, "r", encoding="utf-8") as f:
         man = plugin.checked_manifest(json.load(f))
