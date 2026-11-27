@@ -133,6 +133,52 @@ def test_update_through_the_bot():
         server.shutdown()
 
 
+def test_bot_connection_prefers_ipv4():
+    """机器人的域名有 IPv4 和 IPv6 两条记录、IPv6 不通时：先连 IPv4，不在 IPv6 上干等"""
+    import socket
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "11")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    real = socket.getaddrinfo
+    order = []
+
+    def fake(host, p, *args, **kwargs):
+        if host != "bot.test":
+            return real(host, p, *args, **kwargs)
+        # 系统给的顺序：IPv6 在前（一个连不通的地址），IPv4 在后
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::1", p, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", p))]
+    real_connect = socket.socket.connect
+
+    def spy(sock, address):
+        order.append(sock.family)
+        return real_connect(sock, address)
+    socket.getaddrinfo, socket.socket.connect = fake, spy
+    try:
+        started = time.time()
+        status, data = plugin.Bot("http://bot.test:%d" % port, "t").call("GET", "/", timeout=10)
+        assert status == 200 and data == {"ok": True}, (status, data)
+        assert order[0] == socket.AF_INET, "第一个连的不是 IPv4"
+        assert time.time() - started < 3, "在连不通的地址上等了太久"
+    finally:
+        socket.getaddrinfo, socket.socket.connect = real, real_connect
+        server.shutdown()
+    assert plugin.DEFAULT_SERVER.startswith("http"), "机器人地址还是空的"
+
+
 def check_manifest_file(path: str) -> None:
     with open(path, "r", encoding="utf-8") as f:
         man = plugin.checked_manifest(json.load(f))

@@ -29,9 +29,11 @@ import base64
 import ctypes
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
+import socket
 import ssl
 import subprocess
 import sys
@@ -43,8 +45,8 @@ import urllib.request
 VERSION = "0.2.0"
 APP_NAME = "托子的瓦小警察 插件"
 USER_AGENT = "tuoz1-val-companion/" + VERSION
-# 机器人的公开地址。发布之前填好再打包；玩家也可以在 config.json 里写 "server" 或者用 --server 临时指定
-DEFAULT_SERVER = ""
+# 机器人的公开地址。玩家也可以在 config.json 里写 "server" 或者用 --server 换一个（自己搭机器人的人才用得上）
+DEFAULT_SERVER = "http://api.tuoz1bot.com:5018"
 IS_FROZEN = bool(getattr(sys, "frozen", False))        # 是不是打包好的 exe（源码运行不自动更新）
 UPDATE_REPO = "juaijuii/Tuoz1ValCompanion"
 UPDATE_ASSET = "Tuoz1ValCompanion.exe"
@@ -118,6 +120,53 @@ def say(text: str, quiet_repeat: bool = True) -> None:
 
 
 # ---------------- 和机器人说话 ----------------
+class _V4FirstConnection(http.client.HTTPConnection):
+    """连机器人时先试 IPv4 的地址，每个地址最多等几秒。
+    机器人的域名同时有 IPv4 和 IPv6 两条记录，而 IPv6 那条路不一定通：照系统默认的顺序会先连 IPv6，
+    在一个连不通的地址上干等到超时才换下一个，表现就是「每次连机器人都要卡十几秒」。"""
+    PER_ADDRESS_SECONDS = 6
+
+    def connect(self):
+        infos = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        infos.sort(key=lambda info: 0 if info[0] == socket.AF_INET else 1)
+        last = None
+        for family, kind, proto, _name, address in infos:
+            sock = socket.socket(family, kind, proto)
+            limit = self.timeout if isinstance(self.timeout, (int, float)) else self.PER_ADDRESS_SECONDS
+            sock.settimeout(min(limit, self.PER_ADDRESS_SECONDS))
+            try:
+                sock.connect(address)
+            except OSError as e:
+                last = e
+                sock.close()
+                continue
+            sock.settimeout(self.timeout if isinstance(self.timeout, (int, float)) else None)
+            self.sock = sock
+            return
+        raise last or OSError("机器人的域名没有解析出地址")
+
+
+class _V4FirstHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_V4FirstConnection, req)
+
+
+# 连机器人先直连（不走系统代理）：机器人用的不是常见端口，开着代理 / 加速器时代理常常不通这个端口，替机器人回一个 502。
+# 直连连不上（有的网络只能走代理出去）再照系统的设置试一次
+_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), _V4FirstHandler)
+
+
+def open_bot(request, timeout: float):
+    try:
+        return _direct.open(request, timeout=timeout)
+    except urllib.error.HTTPError:
+        raise                       # 机器人答话了（哪怕是 4xx / 5xx）：就是这个结果，不用再换路
+    except (OSError, http.client.HTTPException):
+        if not urllib.request.getproxies():
+            raise
+        return urllib.request.urlopen(request, timeout=timeout)
+
+
 class Bot:
     def __init__(self, server: str, token: str):
         self.server = server.rstrip("/")
@@ -132,7 +181,7 @@ class Bot:
         if data is not None:
             request.add_header("Content-Type", "application/json; charset=utf-8")
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with open_bot(request, timeout) as response:
                 return response.status, _json(response.read())
         except urllib.error.HTTPError as e:
             return e.code, _json(e.read())
@@ -490,7 +539,8 @@ def download_release(man: dict, dest: str) -> None:
     """把新版本下到 dest，大小和 SHA-256 都要和（验过签的）清单一样"""
     request = urllib.request.Request(man["url"], headers={"User-Agent": USER_AGENT, **man["headers"]})
     digest, size = hashlib.sha256(), 0
-    with urllib.request.urlopen(request, timeout=120) as response, open(dest, "wb") as f:
+    opener = open_bot if man["headers"] else urllib.request.urlopen        # 带令牌的是机器人，不带的是 GitHub
+    with opener(request, timeout=120) as response, open(dest, "wb") as f:
         while True:
             chunk = response.read(256 * 1024)
             if not chunk:
