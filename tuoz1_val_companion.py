@@ -42,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 APP_NAME = "托子的瓦小警察 插件"
 USER_AGENT = "tuoz1-val-companion/" + VERSION
 # 机器人的公开地址。玩家也可以在 config.json 里写 "server" 或者用 --server 换一个（自己搭机器人的人才用得上）
